@@ -175,18 +175,12 @@ def home():
     return "Crypto Signal Bot is running!"
 
 
-if __name__ == "__main__":
-    threading.Thread(
-        target=scanner,
-        daemon=True
-    ).start()
+threading.Thread(
+    target=scanner,
+    daemon=True
+).start()
 
-    threading.Thread(
-        target=telegram_listener,
-        daemon=True
-    ).start()
-
-    app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
-  )
+threading.Thread(
+    target=telegram_listener,
+    daemon=True
+).start()

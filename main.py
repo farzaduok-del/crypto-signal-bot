@@ -50,7 +50,38 @@ def save_state():
 
     except Exception as e:
       print("Save state error:", e)
+def load_state():
 
+  global paper_balance
+  global open_positions
+  global closed_positions
+
+  try:
+
+     with lock:
+
+       if not os.path.exists(DATA_FILE):
+          return
+
+       with open(DATA_FILE, "r") as file:
+         data = json.load(file)
+
+       paper_balance = float(
+         data.get("paper_balance", INITIAL_BALANCE)
+       )
+
+       open_positions = data.get("open_positions", {})
+
+       closed_positions = data.get("closed_positions", [])
+
+     print("Previous state loaded successfully!")
+
+  except Exception as e:
+
+     print("Load state error:", e)
+
+
+load_state()
 session = requests.Session()
 telegram_offset = None
 telegram_chat_id = CHAT_ID

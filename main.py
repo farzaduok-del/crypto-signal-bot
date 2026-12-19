@@ -79,7 +79,12 @@ def analyze(symbol, info):
         now = int(time.time())
         start = now - (60 * 60 * 50)
 
-        market_symbol = symbol.replace("-", "").upper()
+        base, quote = symbol.split("-")
+
+if quote == "rls":
+    quote = "IRT"
+
+market_symbol = (base + quote).upper()
 
         response = requests.get(
             f"{API}/market/udf/history",

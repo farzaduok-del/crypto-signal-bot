@@ -2,71 +2,64 @@ import os
 import time
 import threading
 import requests
-from flask import Flask
+from datetime import datetime, timedelta
 
 TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 
-app = Flask(__name__)
+API = "https://apiv2.nobitex.ir"
 
-COINS = {
-    "BTC": "BTCUSDT",
-    "ETH": "ETHUSDT",
-    "XRP": "XRPUSDT"
-}
+last_signals = set()
 
-last_signals = {}
 
 def send_message(text):
-    if not TOKEN:
+    if not TOKEN or not CHAT_ID:
+        print("Telegram settings missing")
         return
-
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 
     try:
         requests.post(
-            url,
-            json={"chat_id": CHAT_ID, "text": text},
-            timeout=15
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+            json={
+                "chat_id": CHAT_ID,
+                "text": text
+            },
+            timeout=20
         )
     except Exception as e:
-        print(e)
+        print("Telegram error:", e)
 
 
-CHAT_ID = os.getenv("CHAT_ID")
+def get_markets():
+    try:
+        response = requests.get(
+            f"{API}/market/stats",
+            timeout=20
+        )
+        response.raise_for_status()
 
+        stats = response.json().get("stats", {})
 
-def get_prices(symbol):
-    url = "https://api.binance.com/api/v3/klines"
+        markets = []
 
-    data = requests.get(
-        url,
-        params={
-            "symbol": symbol,
-            "interval": "1h",
-            "limit": 50
-        },
-        timeout=15
-    ).json()
+        for symbol, info in stats.items():
+            if symbol == "global":
+                continue
 
-    return [float(x[4]) for x in data]
+            if not (symbol.endswith("-rls")
+                    or symbol.endswith("-usdt")):
+                continue
 
+            if info.get("isClosed"):
+                continue
 
-def get_nobitex_price(coin):
-    url = "https://apiv2.nobitex.ir/market/stats"
+            markets.append((symbol, info))
 
-    response = requests.get(
-        url,
-        params={
-            "srcCurrency": coin.lower(),
-            "dstCurrency": "usdt"
-        },
-        timeout=15
-    )
+        return markets
 
-    data = response.json()
-    market = data["stats"][f"{coin.lower()}-usdt"]
-
-    return float(market["latest"])
+    except Exception as e:
+        print("Market error:", e)
+        return []
 
 
 def ema(values, period):
@@ -74,60 +67,114 @@ def ema(values, period):
 
     for value in values[period:]:
         result = (
-            value * (2 / (period + 1))
+            value * 2 / (period + 1)
             + result * (1 - 2 / (period + 1))
         )
 
     return result
 
 
-def analyze(coin, symbol):
-    prices = get_prices(symbol)
+def analyze(symbol, info):
+    try:
+        now = int(time.time())
+        start = now - (60 * 60 * 50)
 
-    fast = ema(prices, 9)
-    slow = ema(prices, 21)
+        market_symbol = symbol.replace("-", "").upper()
 
-    change = (
-        (prices[-1] - prices[-2])
-        / prices[-2]
-    ) * 100
+        response = requests.get(
+            f"{API}/market/udf/history",
+            params={
+                "symbol": market_symbol,
+                "resolution": "60",
+                "from": start,
+                "to": now
+            },
+            timeout=20
+        )
 
-    local_price = get_nobitex_price(coin)
-    global_price = prices[-1]
+        response.raise_for_status()
+        data = response.json()
 
-    signal = None
+        if data.get("s") != "ok":
+            return
 
-    if fast > slow and 0 < change < 3:
-        signal = "BUY"
+        prices = [float(x) for x in data.get("c", [])]
 
-    elif fast < slow and -3 < change < 0:
-        signal = "SELL"
+        if len(prices) < 25:
+            return
 
-    if signal and last_signals.get(coin) != signal:
+        fast = ema(prices, 9)
+        slow = ema(prices, 21)
+
+        change = (
+            (prices[-1] - prices[-2])
+            / prices[-2]
+        ) * 100
+
+        price = float(info.get("latest", 0))
+
+        if price <= 0:
+            return
+
+        signal = None
+
+        if fast > slow and 0 < change < 3:
+            signal = "BUY"
+
+        elif fast < slow and -3 < change < 0:
+            signal = "SELL"
+
+        if not signal:
+            return
+
+        key = f"{symbol}-{signal}"
+
+        if key in last_signals:
+            return
+
+        last_signals.add(key)
+
+        if len(last_signals) > 500:
+            last_signals.clear()
+
+        if signal == "BUY":
+            target = price * 1.02
+            stop = price * 0.99
+        else:
+            target = price * 0.98
+            stop = price * 1.01
 
         message = (
-            f"🔔 سیگنال {coin}\n\n"
-            f"نوع سیگنال: {signal}\n"
-            f"قیمت جهانی: {global_price}\n"
-            f"قیمت نوبیتکس: {local_price}\n"
+            f"🔔 سیگنال {signal}\n\n"
+            f"ارز: {symbol.upper()}\n"
+            f"قیمت فعلی: {price:,.2f}\n"
+            f"حد سود: {target:,.2f}\n"
+            f"حد ضرر: {stop:,.2f}\n"
             f"تغییر یک‌ساعته: {change:.2f}%\n\n"
-            "⚠️ قبل از معامله بررسی کنید.\n"
-            "این سیگنال تضمین سود نیست."
+            "⚠️ این سیگنال تضمین سود نیست."
         )
 
         send_message(message)
-        last_signals[coin] = signal
+
+    except Exception as e:
+        print(symbol, e)
 
 
 def scanner():
     while True:
-        for coin, symbol in COINS.items():
-            try:
-                analyze(coin, symbol)
-            except Exception as e:
-                print(f"{coin}: {e}")
+        try:
+            markets = get_markets()
 
-        time.sleep(60)
+            print("Markets found:", len(markets))
+
+            for symbol, info in markets:
+                analyze(symbol, info)
+                time.sleep(0.5)
+
+        except Exception as e:
+            print("Scanner error:", e)
+
+        time.sleep(300)
 
 
 def telegram_listener():
@@ -135,34 +182,40 @@ def telegram_listener():
 
     while True:
         try:
-            url = f"https://api.telegram.org/bot{TOKEN}/getUpdates"
-
             response = requests.get(
-                url,
-                params={"offset": offset, "timeout": 20},
+                f"https://api.telegram.org/bot{TOKEN}/getUpdates",
+                params={
+                    "offset": offset,
+                    "timeout": 20
+                },
                 timeout=30
-            ).json()
+            )
 
-            for update in response.get("result", []):
+            data = response.json()
+
+            for update in data.get("result", []):
                 offset = update["update_id"] + 1
 
-                message = update.get("message", {})
-                chat_id = str(message.get("chat", {}).get("id"))
-                command = message.get("text", "")
+                msg = update.get("message", {})
 
-                if chat_id != CHAT_ID:
+                chat = str(
+                    msg.get("chat", {}).get("id", "")
+                )
+
+                command = msg.get("text", "")
+
+                if chat != CHAT_ID:
                     continue
 
                 if command == "/start":
                     send_message(
-                        "ربات سیگنال ارز دیجیتال فعال شد! 🤖"
+                        "ربات هوشمند نوبیتکس فعال است! 🤖"
                     )
 
                 elif command == "/status":
                     send_message(
                         "ربات فعال است.\n"
-                        "ارزها: BTC، ETH، XRP\n"
-                        "بررسی هر ۶۰ ثانیه"
+                        "بازارهای تومانی و تتری بررسی می‌شوند."
                     )
 
         except Exception as e:
@@ -170,17 +223,16 @@ def telegram_listener():
             time.sleep(5)
 
 
-@app.route("/")
-def home():
-    return "Crypto Signal Bot is running!"
+def start():
+    threading.Thread(
+        target=scanner,
+        daemon=True
+    ).start()
+
+    threading.Thread(
+        target=telegram_listener,
+        daemon=True
+    ).start()
 
 
-threading.Thread(
-    target=scanner,
-    daemon=True
-).start()
-
-threading.Thread(
-    target=telegram_listener,
-    daemon=True
-).start()
+start()

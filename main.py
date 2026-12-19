@@ -488,6 +488,8 @@ def close_trade(symbol, price, reason):
 
         del open_positions[symbol]
 
+        save_state()
+
     send_message(
         f"🔴 PAPER SELL\n\n"
         f"ارز: {symbol.upper()}\n"

@@ -150,8 +150,7 @@ def handle_message(message):
         print("Unauthorized Telegram chat")
         return
 
-    if not CHAT_ID:
-        telegram_chat_id = chat_id
+    telegram_chat_id = chat_id
 
     if text.startswith("/start"):
 

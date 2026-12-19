@@ -2,6 +2,13 @@ import os
 import time
 import threading
 import requests
+from flask import Flask
+
+app = Flask(__name__)
+
+@app.route("/")
+def home():
+    return "Nobitex Signal Bot is Running!"
 from datetime import datetime, timedelta
 
 TOKEN = os.getenv("TELEGRAM_TOKEN")
@@ -79,12 +86,12 @@ def analyze(symbol, info):
         now = int(time.time())
         start = now - (60 * 60 * 50)
 
-        base, quote = symbol.split("-")
+                base, quote = symbol.split("-")
 
-if quote == "rls":
-    quote = "IRT"
+        if quote == "rls":
+            quote = "IRT"
 
-market_symbol = (base + quote).upper()
+        market_symbol = (base + quote).upper()
 
         response = requests.get(
             f"{API}/market/udf/history",

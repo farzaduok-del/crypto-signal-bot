@@ -431,7 +431,9 @@ def open_trade(symbol, price, strategy):
             "stop": price * 0.99,
             "strategy": strategy
 
-        }
+        }    
+
+        save_state()
 
     send_message(
         f"🟢 PAPER BUY\n\n"

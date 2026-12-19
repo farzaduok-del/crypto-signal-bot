@@ -5,7 +5,16 @@ import requests
 from flask import Flask
 
 app = Flask(__name__)
+# Paper Trading Settings
+PAPER_TRADING = True
 
+TRADE_AMOUNT_USD = 2
+
+paper_balance = 20
+
+open_positions = {}
+
+closed_positions = []
 @app.route("/")
 def home():
     return "Nobitex Signal Bot is Running!"

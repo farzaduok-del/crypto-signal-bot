@@ -73,6 +73,7 @@ def home():
 
     except Exception as e:
         return f"خطا در دریافت اطلاعات بازار: {e}", 503
+        import main
 
 if __name__ == "__main__":
     app.run()

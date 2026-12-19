@@ -2,6 +2,7 @@ import os
 import time
 import threading
 import requests
+
 from datetime import datetime
 from flask import Flask
 
@@ -12,6 +13,7 @@ app = Flask(__name__)
 # =========================
 
 PAPER_TRADING = True
+
 INITIAL_BALANCE = 20.0
 TRADE_AMOUNT_USD = 2.0
 
@@ -19,7 +21,6 @@ paper_balance = INITIAL_BALANCE
 
 open_positions = {}
 closed_positions = []
-last_signals = set()
 
 API = "https://apiv2.nobitex.ir"
 
@@ -27,10 +28,18 @@ TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 
 lock = threading.RLock()
-started = False
 
 session = requests.Session()
 
+telegram_offset = None
+telegram_chat_id = CHAT_ID
+
+started = False
+
+
+# =========================
+# FLASK
+# =========================
 
 @app.route("/")
 def home():
@@ -38,29 +47,158 @@ def home():
 
 
 # =========================
-# TELEGRAM
+# TELEGRAM SEND
 # =========================
 
 def send_message(text):
 
-    if not TOKEN or not CHAT_ID:
-        print("Telegram settings missing")
+    global telegram_chat_id
+
+    if not TOKEN:
+        print("TELEGRAM_TOKEN missing")
+        return
+
+    if not telegram_chat_id:
+        print("CHAT_ID missing")
         return
 
     try:
-        response = session.post(
+
+        response = requests.post(
             f"https://api.telegram.org/bot{TOKEN}/sendMessage",
             json={
-                "chat_id": CHAT_ID,
+                "chat_id": telegram_chat_id,
                 "text": text
             },
             timeout=20
         )
 
-        response.raise_for_status()
+        data = response.json()
+
+        if not data.get("ok"):
+            print("Telegram error:", data)
 
     except Exception as e:
-        print("Telegram error:", e)
+        print("Telegram send error:", e)
+
+
+# =========================
+# TELEGRAM COMMANDS
+# =========================
+
+def handle_message(message):
+
+    global telegram_chat_id
+
+    text = message.get("text", "").strip()
+
+    chat_id = str(message["chat"]["id"])
+
+    if CHAT_ID and chat_id != str(CHAT_ID):
+        print("Unauthorized Telegram chat")
+        return
+
+    if not CHAT_ID:
+        telegram_chat_id = chat_id
+
+    if text.startswith("/start"):
+
+        send_message(
+            "سلام! ربات هوشمند نوبیتکس فعال شد. 🚀\n\n"
+            "وضعیت: فعال\n"
+            "حالت معاملات: آزمایشی\n"
+            "سرمایه اولیه: 20 USDT\n"
+            "مبلغ هر معامله: 2 USDT\n\n"
+            "دستورات:\n"
+            "/start - شروع ربات\n"
+            "/status - وضعیت حساب\n"
+            "/help - راهنما\n\n"
+            "هیچ سفارش واقعی ثبت نمی‌شود."
+        )
+
+    elif text.startswith("/status"):
+
+        with lock:
+
+            balance = paper_balance
+            positions = len(open_positions)
+            closed = len(closed_positions)
+
+        send_message(
+            "📊 وضعیت ربات\n\n"
+            f"موجودی آزاد: {balance:.2f} USDT\n"
+            f"معاملات باز: {positions}\n"
+            f"معاملات بسته: {closed}\n"
+            f"حالت: آزمایشی"
+        )
+
+    elif text.startswith("/help"):
+
+        send_message(
+            "راهنمای ربات:\n\n"
+            "/start - شروع\n"
+            "/status - موجودی و معاملات\n"
+            "/help - راهنما"
+        )
+
+
+# =========================
+# TELEGRAM POLLING
+# =========================
+
+def telegram_listener():
+
+    global telegram_offset
+
+    if not TOKEN:
+        print("Telegram token missing!")
+        return
+
+    print("Telegram listener started")
+
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TOKEN}/deleteWebhook",
+            timeout=15
+        )
+    except Exception as e:
+        print("Webhook reset error:", e)
+
+    while True:
+
+        try:
+
+            response = requests.get(
+                f"https://api.telegram.org/bot{TOKEN}/getUpdates",
+                params={
+                    "offset": telegram_offset,
+                    "timeout": 25,
+                    "allowed_updates": ["message"]
+                },
+                timeout=35
+            )
+
+            data = response.json()
+
+            if not data.get("ok"):
+                print("Telegram polling error:", data)
+                time.sleep(5)
+                continue
+
+            for update in data.get("result", []):
+
+                telegram_offset = update["update_id"] + 1
+
+                message = update.get("message")
+
+                if message:
+                    handle_message(message)
+
+        except Exception as e:
+
+            print("Telegram listener error:", e)
+
+            time.sleep(5)
 
 
 # =========================
@@ -70,7 +208,8 @@ def send_message(text):
 def get_markets():
 
     try:
-        response = session.get(
+
+        response = requests.get(
             f"{API}/market/stats",
             timeout=20
         )
@@ -91,10 +230,54 @@ def get_markets():
 
             markets.append((symbol, info))
 
+        print("Markets found:", len(markets))
+
         return markets
 
     except Exception as e:
+
         print("Market error:", e)
+
+        return []
+
+
+# =========================
+# PRICE HISTORY
+# =========================
+
+def get_prices(symbol):
+
+    now = int(time.time())
+
+    try:
+
+        response = requests.get(
+            f"{API}/market/udf/history",
+            params={
+                "symbol": symbol.replace("-", "").upper(),
+                "resolution": 60,
+                "from": now - 60 * 60 * 60,
+                "to": now
+            },
+            timeout=20
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        if data.get("s") != "ok":
+            return []
+
+        return [
+            float(price)
+            for price in data.get("c", [])
+        ]
+
+    except Exception as e:
+
+        print(symbol, "History error:", e)
+
         return []
 
 
@@ -173,6 +356,7 @@ def open_trade(symbol, price, strategy):
             return
 
         amount = TRADE_AMOUNT_USD
+
         entry_fee = amount * 0.002
 
         if paper_balance < amount + entry_fee:
@@ -190,19 +374,18 @@ def open_trade(symbol, price, strategy):
             "entry_fee": entry_fee,
             "target": price * 1.02,
             "stop": price * 0.99,
-            "strategy": strategy,
-            "time": datetime.utcnow().isoformat()
+            "strategy": strategy
 
         }
 
     send_message(
-        f"🧪 PAPER BUY - {strategy}\n\n"
+        f"🟢 PAPER BUY\n\n"
         f"ارز: {symbol.upper()}\n"
         f"قیمت ورود: {price:.8f}\n"
-        f"سرمایه: {amount:.2f} USDT\n"
+        f"مبلغ: {amount:.2f} USDT\n"
         f"حد سود: {price * 1.02:.8f}\n"
         f"حد ضرر: {price * 0.99:.8f}\n\n"
-        "معامله کاملاً آزمایشی است."
+        "معامله آزمایشی است."
     )
 
 
@@ -225,6 +408,7 @@ def close_trade(symbol, price, reason):
         quantity = position["quantity"]
 
         exit_value = quantity * price
+
         exit_fee = exit_value * 0.002
 
         pnl = (
@@ -235,3 +419,122 @@ def close_trade(symbol, price, reason):
         )
 
         paper_balance += exit_value - exit_fee
+
+        closed_positions.append({
+
+            "symbol": symbol,
+            "pnl": pnl,
+            "reason": reason,
+            "time": datetime.utcnow().isoformat()
+
+        })
+
+        del open_positions[symbol]
+
+    send_message(
+        f"🔴 PAPER SELL\n\n"
+        f"ارز: {symbol.upper()}\n"
+        f"قیمت خروج: {price:.8f}\n"
+        f"نتیجه: {pnl:.4f} USDT\n"
+        f"دلیل: {reason}\n\n"
+        "معامله آزمایشی بسته شد."
+    )
+
+
+# =========================
+# ANALYZE MARKET
+# =========================
+
+def analyze(symbol):
+
+    prices = get_prices(symbol)
+
+    if len(prices) < 30:
+        return
+
+    price = prices[-1]
+
+    fast = ema(prices, 9)
+    slow = ema(prices, 21)
+
+    rsi = calculate_rsi(prices)
+
+    if fast is None or slow is None or rsi is None:
+        return
+
+    with lock:
+        position = open_positions.get(symbol)
+
+    if position:
+
+        if price >= position["target"]:
+
+            close_trade(symbol, price, "Take Profit")
+
+        elif price <= position["stop"]:
+
+            close_trade(symbol, price, "Stop Loss")
+
+        return
+
+    if fast > slow and 40 < rsi < 65:
+
+        open_trade(
+            symbol,
+            price,
+            "EMA + RSI"
+        )
+
+
+# =========================
+# TRADING LOOP
+# =========================
+
+def trading_loop():
+
+    print("Smart trading bot started!")
+
+    while True:
+
+        try:
+
+            markets = get_markets()
+
+            for symbol, info in markets:
+
+                analyze(symbol)
+
+                time.sleep(0.25)
+
+        except Exception as e:
+
+            print("Trading error:", e)
+
+        time.sleep(180)
+
+
+# =========================
+# START BACKGROUND THREADS
+# =========================
+
+def start_background():
+
+    global started
+
+    if started:
+        return
+
+    started = True
+
+    threading.Thread(
+        target=telegram_listener,
+        daemon=True
+    ).start()
+
+    threading.Thread(
+        target=trading_loop,
+        daemon=True
+    ).start()
+
+
+start_background()

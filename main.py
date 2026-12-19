@@ -2,6 +2,7 @@ import os
 import time
 import threading
 import requests
+import json
 
 from datetime import datetime
 from flask import Flask
@@ -20,6 +21,8 @@ MAX_OPEN_TRADES = 5
 
 paper_balance = INITIAL_BALANCE
 
+DATA_FILE = "bot_data.json"
+
 open_positions = {}
 closed_positions = []
 
@@ -30,8 +33,25 @@ CHAT_ID = os.getenv("CHAT_ID")
 
 lock = threading.RLock()
 
-session = requests.Session()
+def save_state():
 
+  with lock:
+
+    data = {
+      "paper_balance": paper_balance,
+      "open_positions": open_positions,
+      "closed_positions": closed_positions
+    }
+
+    try:
+
+      with open(DATA_FILE, "w") as file:
+        json.dump(data, file)
+
+    except Exception as e:
+      print("Save state error:", e)
+
+session = requests.Session()
 telegram_offset = None
 telegram_chat_id = CHAT_ID
 

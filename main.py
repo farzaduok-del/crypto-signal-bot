@@ -86,7 +86,7 @@ def analyze(symbol, info):
         now = int(time.time())
         start = now - (60 * 60 * 50)
 
-                base, quote = symbol.split("-")
+        base, quote = symbol.split("-")
 
         if quote == "rls":
             quote = "IRT"

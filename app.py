@@ -3,6 +3,7 @@ import requests
 from datetime import datetime
 
 app = Flask(__name__)
+import main
 
 API_URL = "https://apiv2.nobitex.ir/market/stats"
 

@@ -103,14 +103,18 @@ def analyze(symbol, info):
         market_symbol = (base + quote).upper()
 
         response = requests.get(
-            f"{API}/market/udf/history",
-            params={
-                "symbol": market_symbol,
-                "resolution": "60",
-                "from": start,
-                "to": now
-            },
-            timeout=20
+          f"{API}/market/udf/history",
+          params={
+            "symbol": market_symbol,
+            "resolution": "60",
+            "from": start,
+            "to": now
+          },
+          headers={
+            "Accept": "application/json",
+            "User-Agent": "TraderBot/CryptoSignalBot-1.0"
+          },
+          timeout=20
         )
 
         response.raise_for_status()

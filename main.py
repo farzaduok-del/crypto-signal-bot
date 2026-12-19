@@ -355,6 +355,9 @@ def open_trade(symbol, price, strategy):
         if symbol in open_positions:
             return
 
+        if len(open_positions) >= MAX_OPEN_TRADES:
+            return
+
         amount = TRADE_AMOUNT_USD
 
         entry_fee = amount * 0.002

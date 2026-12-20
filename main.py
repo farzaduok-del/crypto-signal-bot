@@ -144,6 +144,8 @@ def handle_message(message):
 
     text = message.get("text", "").strip()
 
+    print("Telegram command:", text)
+
     chat_id = str(message["chat"]["id"])
 
     if CHAT_ID and chat_id != str(CHAT_ID):

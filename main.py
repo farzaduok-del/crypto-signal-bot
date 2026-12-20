@@ -20,6 +20,7 @@ TRADE_AMOUNT_USD = 2.0
 MAX_OPEN_TRADES = 5
 
 paper_balance = INITIAL_BALANCE
+saved_profit = 0.0
 
 DATA_FILE = "bot_data.json"
 
@@ -39,6 +40,7 @@ def save_state():
 
     data = {
       "paper_balance": paper_balance,
+      "saved_profit": saved_profit,
       "open_positions": open_positions,
       "closed_positions": closed_positions
     }
@@ -53,6 +55,7 @@ def save_state():
 def load_state():
 
   global paper_balance
+  global saved_profit
   global open_positions
   global closed_positions
 
@@ -68,6 +71,9 @@ def load_state():
 
        paper_balance = float(
          data.get("paper_balance", INITIAL_BALANCE)
+       )
+       saved_profit = float(
+         data.get("saved_profit", 0.0)
        )
 
        open_positions = data.get("open_positions", {})

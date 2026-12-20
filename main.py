@@ -238,6 +238,8 @@ def telegram_listener():
 
             for update in data.get("result", []):
 
+                print("Telegram update received!")
+
                 telegram_offset = update["update_id"] + 1
 
                 message = update.get("message")

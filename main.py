@@ -177,12 +177,30 @@ def handle_message(message):
             positions = len(open_positions)
             closed = len(closed_positions)
 
+            position_details = []
+
+            for symbol, position in open_positions.items():
+
+                position_details.append(
+                    f"\nارز: {symbol.upper()}\n"
+                    f"قیمت ورود: {position['entry']:.8f}\n"
+                    f"حد سود: {position['target']:.8f}\n"
+                    f"حد ضرر: {position['stop']:.8f}\n"
+                )
+
+        details = "".join(position_details)
+
+        if not details:
+            details = "\nهیچ معامله بازی وجود ندارد."
+
         send_message(
             "📊 وضعیت ربات\n\n"
             f"موجودی آزاد: {balance:.2f} USDT\n"
             f"معاملات باز: {positions}\n"
             f"معاملات بسته: {closed}\n"
-            f"حالت: آزمایشی"
+            f"حالت: آزمایشی\n\n"
+            "📌 جزئیات معاملات باز:\n"
+            f"{details}"
         )
 
     elif text.startswith("/help"):
@@ -193,7 +211,6 @@ def handle_message(message):
             "/status - موجودی و معاملات\n"
             "/help - راهنما"
         )
-
 
 # =========================
 # TELEGRAM POLLING

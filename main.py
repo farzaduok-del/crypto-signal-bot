@@ -491,6 +491,7 @@ def open_trade(symbol, price, strategy):
 def close_trade(symbol, price, reason):
 
     global paper_balance
+    global saved_profit
 
     with lock:
 
@@ -513,7 +514,11 @@ def close_trade(symbol, price, reason):
             - exit_fee
         )
 
-        paper_balance += exit_value - exit_fee
+        paper_balance += amount + position["entry_fee"] + min(pnl, 0)
+
+        if pnl > 0:
+           saved_profit += pnl
+
 
         closed_positions.append({
 
@@ -533,6 +538,8 @@ def close_trade(symbol, price, reason):
         f"ارز: {symbol.upper()}\n"
         f"قیمت خروج: {price:.8f}\n"
         f"نتیجه: {pnl:.4f} USDT\n"
+        f"سود ذخیره‌شده: {saved_profit:.4f} USDT\n"
+        f"سرمایه معاملاتی: {paper_balance:.4f} USDT\n"
         f"دلیل: {reason}\n\n"
         "معامله آزمایشی بسته شد."
     )

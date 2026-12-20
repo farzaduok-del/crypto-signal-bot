@@ -171,6 +171,8 @@ def handle_message(message):
 
     elif text.startswith("/status"):
 
+        market_data = dict(get_markets())
+
         with lock:
 
             balance = paper_balance
@@ -181,9 +183,19 @@ def handle_message(message):
 
             for symbol, position in open_positions.items():
 
+                info = market_data.get(symbol, {})
+                latest = info.get("latest")
+
+                if latest is not None:
+                    current_price = float(latest)
+                    current_text = f"{current_price:.8f}"
+                else:
+                    current_text = "دریافت نشد"
+
                 position_details.append(
                     f"\nارز: {symbol.upper()}\n"
                     f"قیمت ورود: {position['entry']:.8f}\n"
+                    f"قیمت فعلی: {current_text}\n"
                     f"حد سود: {position['target']:.8f}\n"
                     f"حد ضرر: {position['stop']:.8f}\n"
                 )

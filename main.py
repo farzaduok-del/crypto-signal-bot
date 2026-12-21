@@ -175,51 +175,77 @@ def handle_message(message):
             "هیچ سفارش واقعی ثبت نمی‌شود."
         )
 
-    elif text.startswith("/status"):
+  elif text.startswith("/status"):
 
-        market_data = dict(get_markets())
+    market_data = dict(get_markets())
 
-        with lock:
+    with lock:
 
-            balance = paper_balance
-            positions = len(open_positions)
-            closed = len(closed_positions)
+        balance = paper_balance
+        profit = saved_profit
 
-            position_details = []
+        positions = len(open_positions)
+        closed = len(closed_positions)
 
-            for symbol, position in open_positions.items():
-
-                info = market_data.get(symbol, {})
-                latest = info.get("latest")
-
-                if latest is not None:
-                    current_price = float(latest)
-                    current_text = f"{current_price:.8f}"
-                else:
-                    current_text = "دریافت نشد"
-
-                position_details.append(
-                    f"\nارز: {symbol.upper()}\n"
-                    f"قیمت ورود: {position['entry']:.8f}\n"
-                    f"قیمت فعلی: {current_text}\n"
-                    f"حد سود: {position['target']:.8f}\n"
-                    f"حد ضرر: {position['stop']:.8f}\n"
-                )
-
-        details = "".join(position_details)
-
-        if not details:
-            details = "\nهیچ معامله بازی وجود ندارد."
-
-        send_message(
-            "📊 وضعیت ربات\n\n"
-            f"موجودی آزاد: {balance:.2f} USDT\n"
-            f"معاملات باز: {positions}\n"
-            f"معاملات بسته: {closed}\n"
-            f"حالت: آزمایشی\n\n"
-            "📌 جزئیات معاملات باز:\n"
-            f"{details}"
+        invested = sum(
+            p["amount"] for p in open_positions.values()
         )
+
+        total_pnl = sum(
+            float(p.get("pnl", 0))
+            for p in closed_positions
+        )
+
+        wins = sum(
+            1 for p in closed_positions
+            if float(p.get("pnl", 0)) > 0
+        )
+
+        losses = sum(
+            1 for p in closed_positions
+            if float(p.get("pnl", 0)) < 0
+        )
+
+        position_details = []
+
+        for symbol, position in open_positions.items():
+
+            info = market_data.get(symbol, {})
+            latest = info.get("latest")
+
+            if latest is not None:
+                current_price = float(latest)
+                current_text = f"{current_price:.8f}"
+            else:
+                current_text = "دریافت نشد"
+
+            position_details.append(
+                f"\nارز: {symbol.upper()}\n"
+                f"قیمت ورود: {position['entry']:.8f}\n"
+                f"قیمت فعلی: {current_text}\n"
+                f"حد سود: {position['target']:.8f}\n"
+                f"حد ضرر: {position['stop']:.8f}\n"
+            )
+
+    details = "".join(position_details)
+
+    if not details:
+        details = "\nهیچ معامله بازی وجود ندارد."
+
+    send_message(
+        "📊 گزارش کامل ربات\n\n"
+        f"💰 موجودی آزاد: {balance:.4f} USDT\n"
+        f"📌 سرمایه درگیر: {invested:.4f} USDT\n"
+        f"🏦 سود ذخیره‌شده: {profit:.4f} USDT\n\n"
+        f"📈 مجموع سود و زیان: {total_pnl:.4f} USDT\n"
+        f"🟢 معاملات موفق: {wins}\n"
+        f"🔴 معاملات ناموفق: {losses}\n"
+        f"📊 معاملات بسته: {closed}\n"
+        f"🔓 معاملات باز: {positions}\n\n"
+        "حالت: آزمایشی\n\n"
+        "📌 جزئیات معاملات باز:\n"
+        f"{details}"
+    )
 
     elif text.startswith("/help"):
 
@@ -439,6 +465,9 @@ def calculate_rsi(values, period=14):
 def open_trade(symbol, price, strategy):
 
     global paper_balance
+
+    if price <= 0:
+        return
 
     with lock:
 

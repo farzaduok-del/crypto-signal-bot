@@ -19,6 +19,9 @@ INITIAL_BALANCE = 20.0
 TRADE_AMOUNT_USD = 2.0
 MAX_OPEN_TRADES = 5
 
+ENTRY_FEE_RATE = 0.002
+EXIT_FEE_RATE = 0.002
+
 paper_balance = INITIAL_BALANCE
 saved_profit = 0.0
 
@@ -34,65 +37,89 @@ CHAT_ID = os.getenv("CHAT_ID")
 
 lock = threading.RLock()
 
-def save_state():
-
-  with lock:
-
-    data = {
-      "paper_balance": paper_balance,
-      "saved_profit": saved_profit,
-      "open_positions": open_positions,
-      "closed_positions": closed_positions
-    }
-
-    try:
-
-      with open(DATA_FILE, "w") as file:
-        json.dump(data, file)
-
-    except Exception as e:
-      print("Save state error:", e)
-def load_state():
-
-  global paper_balance
-  global saved_profit
-  global open_positions
-  global closed_positions
-
-  try:
-
-     with lock:
-
-       if not os.path.exists(DATA_FILE):
-          return
-
-       with open(DATA_FILE, "r") as file:
-         data = json.load(file)
-
-       paper_balance = float(
-         data.get("paper_balance", INITIAL_BALANCE)
-       )
-       saved_profit = float(
-         data.get("saved_profit", 0.0)
-       )
-
-       open_positions = data.get("open_positions", {})
-
-       closed_positions = data.get("closed_positions", [])
-
-     print("Previous state loaded successfully!")
-
-  except Exception as e:
-
-     print("Load state error:", e)
-
-
-load_state()
 session = requests.Session()
+
 telegram_offset = None
 telegram_chat_id = CHAT_ID
 
 started = False
+
+
+# =========================
+# SAVE STATE
+# =========================
+
+def save_state():
+
+    with lock:
+
+        data = {
+            "paper_balance": paper_balance,
+            "saved_profit": saved_profit,
+            "open_positions": open_positions,
+            "closed_positions": closed_positions
+        }
+
+        try:
+
+            temp_file = DATA_FILE + ".tmp"
+
+            with open(temp_file, "w") as file:
+                json.dump(data, file)
+
+            os.replace(temp_file, DATA_FILE)
+
+        except Exception as e:
+
+            print("Save state error:", e)
+
+
+# =========================
+# LOAD STATE
+# =========================
+
+def load_state():
+
+    global paper_balance
+    global saved_profit
+    global open_positions
+    global closed_positions
+
+    try:
+
+        with lock:
+
+            if not os.path.exists(DATA_FILE):
+                print("No previous state found.")
+                return
+
+            with open(DATA_FILE, "r") as file:
+                data = json.load(file)
+
+            paper_balance = float(
+                data.get("paper_balance", INITIAL_BALANCE)
+            )
+
+            saved_profit = float(
+                data.get("saved_profit", 0.0)
+            )
+
+            open_positions = data.get(
+                "open_positions", {}
+            )
+
+            closed_positions = data.get(
+                "closed_positions", []
+            )
+
+        print("Previous state loaded successfully!")
+
+    except Exception as e:
+
+        print("Load state error:", e)
+
+
+load_state()
 
 
 # =========================
@@ -101,6 +128,7 @@ started = False
 
 @app.route("/")
 def home():
+
     return "Nobitex Smart Bot Running!"
 
 
@@ -131,12 +159,15 @@ def send_message(text):
             timeout=20
         )
 
+        response.raise_for_status()
+
         data = response.json()
 
         if not data.get("ok"):
             print("Telegram error:", data)
 
     except Exception as e:
+
         print("Telegram send error:", e)
 
 
@@ -164,100 +195,123 @@ def handle_message(message):
 
         send_message(
             "سلام! ربات هوشمند نوبیتکس فعال شد. 🚀\n\n"
-            "وضعیت: فعال\n"
             "حالت معاملات: آزمایشی\n"
             "سرمایه اولیه: 20 USDT\n"
             "مبلغ هر معامله: 2 USDT\n\n"
-            "دستورات:\n"
-            "/start - شروع ربات\n"
+            "استراتژی: EMA + RSI + MACD + Volume\n\n"
+            "/start - شروع\n"
             "/status - وضعیت حساب\n"
             "/help - راهنما\n\n"
             "هیچ سفارش واقعی ثبت نمی‌شود."
         )
 
-  elif text.startswith("/status"):
+    elif text.startswith("/status"):
 
-    market_data = dict(get_markets())
+        market_data = {}
 
-    with lock:
+        for symbol, info in get_markets():
 
-        balance = paper_balance
-        profit = saved_profit
+            market_data[symbol.upper()] = info
 
-        positions = len(open_positions)
-        closed = len(closed_positions)
+        with lock:
 
-        invested = sum(
-            p["amount"] for p in open_positions.values()
-        )
+            balance = paper_balance
+            profit = saved_profit
 
-        total_pnl = sum(
-            float(p.get("pnl", 0))
-            for p in closed_positions
-        )
+            positions = len(open_positions)
+            closed = len(closed_positions)
 
-        wins = sum(
-            1 for p in closed_positions
-            if float(p.get("pnl", 0)) > 0
-        )
-
-        losses = sum(
-            1 for p in closed_positions
-            if float(p.get("pnl", 0)) < 0
-        )
-
-        position_details = []
-
-        for symbol, position in open_positions.items():
-
-            info = market_data.get(symbol, {})
-            latest = info.get("latest")
-
-            if latest is not None:
-                current_price = float(latest)
-                current_text = f"{current_price:.8f}"
-            else:
-                current_text = "دریافت نشد"
-
-            position_details.append(
-                f"\nارز: {symbol.upper()}\n"
-                f"قیمت ورود: {position['entry']:.8f}\n"
-                f"قیمت فعلی: {current_text}\n"
-                f"حد سود: {position['target']:.8f}\n"
-                f"حد ضرر: {position['stop']:.8f}\n"
+            invested = sum(
+                p["amount"]
+                for p in open_positions.values()
             )
 
-    details = "".join(position_details)
+            total_pnl = sum(
+                float(p.get("pnl", 0))
+                for p in closed_positions
+            )
 
-    if not details:
-        details = "\nهیچ معامله بازی وجود ندارد."
+            wins = sum(
+                1 for p in closed_positions
+                if float(p.get("pnl", 0)) > 0
+            )
 
-    send_message(
-        "📊 گزارش کامل ربات\n\n"
-        f"💰 موجودی آزاد: {balance:.4f} USDT\n"
-        f"📌 سرمایه درگیر: {invested:.4f} USDT\n"
-        f"🏦 سود ذخیره‌شده: {profit:.4f} USDT\n\n"
-        f"📈 مجموع سود و زیان: {total_pnl:.4f} USDT\n"
-        f"🟢 معاملات موفق: {wins}\n"
-        f"🔴 معاملات ناموفق: {losses}\n"
-        f"📊 معاملات بسته: {closed}\n"
-        f"🔓 معاملات باز: {positions}\n\n"
-        "حالت: آزمایشی\n\n"
-        "📌 جزئیات معاملات باز:\n"
-        f"{details}"
-    )
+            losses = sum(
+                1 for p in closed_positions
+                if float(p.get("pnl", 0)) < 0
+            )
+
+            position_details = []
+
+            for symbol, position in open_positions.items():
+
+                info = market_data.get(symbol.upper(), {})
+
+                latest = info.get("latest")
+
+                if latest is not None:
+
+                    current_price = float(latest)
+
+                    current_text = f"{current_price:.8f}"
+
+                else:
+
+                    current_price = position["entry"]
+
+                    current_text = "دریافت نشد"
+
+                position_details.append(
+
+                    f"\nارز: {symbol.upper()}\n"
+                    f"قیمت ورود: {position['entry']:.8f}\n"
+                    f"قیمت فعلی: {current_text}\n"
+                    f"حد سود: {position['target']:.8f}\n"
+                    f"حد ضرر: {position['stop']:.8f}\n"
+
+                )
+
+        details = "".join(position_details)
+
+        if not details:
+
+            details = "\nهیچ معامله بازی وجود ندارد."
+
+        send_message(
+
+            "📊 گزارش کامل ربات\n\n"
+
+            f"💰 موجودی آزاد: {balance:.4f} USDT\n"
+            f"📌 سرمایه درگیر: {invested:.4f} USDT\n"
+            f"🏦 سود ذخیره‌شده: {profit:.4f} USDT\n\n"
+
+            f"📈 سود و زیان معاملات بسته: {total_pnl:.4f} USDT\n"
+            f"🟢 معاملات موفق: {wins}\n"
+            f"🔴 معاملات ناموفق: {losses}\n"
+            f"📊 معاملات بسته: {closed}\n"
+            f"🔓 معاملات باز: {positions}\n\n"
+
+            "حالت: آزمایشی\n\n"
+
+            "📌 جزئیات معاملات باز:\n"
+            f"{details}"
+
+        )
 
     elif text.startswith("/help"):
 
         send_message(
+
             "راهنمای ربات:\n\n"
             "/start - شروع\n"
             "/status - موجودی و معاملات\n"
             "/help - راهنما"
+
         )
 
+
 # =========================
-# TELEGRAM POLLING
+# TELEGRAM LISTENER
 # =========================
 
 def telegram_listener():
@@ -265,17 +319,22 @@ def telegram_listener():
     global telegram_offset
 
     if not TOKEN:
+
         print("Telegram token missing!")
+
         return
 
     print("Telegram listener started")
 
     try:
+
         requests.post(
             f"https://api.telegram.org/bot{TOKEN}/deleteWebhook",
             timeout=15
         )
+
     except Exception as e:
+
         print("Webhook reset error:", e)
 
     while True:
@@ -283,31 +342,37 @@ def telegram_listener():
         try:
 
             response = requests.get(
+
                 f"https://api.telegram.org/bot{TOKEN}/getUpdates",
+
                 params={
                     "offset": telegram_offset,
                     "timeout": 25,
                     "allowed_updates": ["message"]
                 },
+
                 timeout=35
+
             )
 
             data = response.json()
 
             if not data.get("ok"):
+
                 print("Telegram polling error:", data)
+
                 time.sleep(5)
+
                 continue
 
             for update in data.get("result", []):
-
-                print("Telegram update received!")
 
                 telegram_offset = update["update_id"] + 1
 
                 message = update.get("message")
 
                 if message:
+
                     handle_message(message)
 
         except Exception as e:
@@ -326,8 +391,11 @@ def get_markets():
     try:
 
         response = requests.get(
+
             f"{API}/market/stats",
+
             timeout=20
+
         )
 
         response.raise_for_status()
@@ -338,15 +406,13 @@ def get_markets():
 
         for symbol, info in stats.items():
 
-            if not symbol.endswith("-usdt"):
+            if not symbol.lower().endswith("-usdt"):
                 continue
 
             if info.get("isClosed"):
                 continue
 
             markets.append((symbol, info))
-
-        print("Markets found:", len(markets))
 
         return markets
 
@@ -358,24 +424,33 @@ def get_markets():
 
 
 # =========================
-# PRICE HISTORY
+# PRICE HISTORY + VOLUME
 # =========================
 
-def get_prices(symbol):
+def get_market_data(symbol):
 
     now = int(time.time())
 
     try:
 
         response = requests.get(
+
             f"{API}/market/udf/history",
+
             params={
+
                 "symbol": symbol.replace("-", "").upper(),
+
                 "resolution": 60,
-                "from": now - 60 * 60 * 60,
+
+                "from": now - 60 * 60 * 100,
+
                 "to": now
+
             },
+
             timeout=20
+
         )
 
         response.raise_for_status()
@@ -383,18 +458,28 @@ def get_prices(symbol):
         data = response.json()
 
         if data.get("s") != "ok":
-            return []
+            return [], []
 
-        return [
-            float(price)
-            for price in data.get("c", [])
+        prices = [
+            float(x)
+            for x in data.get("c", [])
         ]
+
+        volumes = [
+            float(x)
+            for x in data.get("v", [])
+        ]
+
+        if len(volumes) != len(prices):
+            volumes = []
+
+        return prices, volumes
 
     except Exception as e:
 
         print(symbol, "History error:", e)
 
-        return []
+        return [], []
 
 
 # =========================
@@ -408,14 +493,45 @@ def ema(values, period):
 
     result = sum(values[:period]) / period
 
+    multiplier = 2 / (period + 1)
+
     for value in values[period:]:
 
         result = (
-            value * 2 / (period + 1)
-            + result * (1 - 2 / (period + 1))
+            value * multiplier
+            + result * (1 - multiplier)
         )
 
     return result
+
+
+# =========================
+# EMA SERIES
+# =========================
+
+def ema_series(values, period):
+
+    if len(values) < period:
+        return []
+
+    result = sum(values[:period]) / period
+
+    output = [None] * (period - 1)
+
+    output.append(result)
+
+    multiplier = 2 / (period + 1)
+
+    for value in values[period:]:
+
+        result = (
+            value * multiplier
+            + result * (1 - multiplier)
+        )
+
+        output.append(result)
+
+    return output
 
 
 # =========================
@@ -435,9 +551,11 @@ def calculate_rsi(values, period=14):
         change = values[i] - values[i - 1]
 
         gains.append(max(change, 0))
+
         losses.append(max(-change, 0))
 
     avg_gain = sum(gains[:period]) / period
+
     avg_loss = sum(losses[:period]) / period
 
     for i in range(period, len(gains)):
@@ -451,6 +569,10 @@ def calculate_rsi(values, period=14):
         ) / period
 
     if avg_loss == 0:
+
+        if avg_gain == 0:
+            return 50
+
         return 100
 
     rs = avg_gain / avg_loss
@@ -459,215 +581,34 @@ def calculate_rsi(values, period=14):
 
 
 # =========================
-# OPEN PAPER TRADE
+# MACD
 # =========================
 
-def open_trade(symbol, price, strategy):
+def calculate_macd(values):
 
-    global paper_balance
+    if len(values) < 35:
+        return None
 
-    if price <= 0:
-        return
+    fast_line = ema_series(values, 12)
 
-    with lock:
+    slow_line = ema_series(values, 26)
 
-        if symbol in open_positions:
-            return
+    macd_values = []
 
-        if len(open_positions) >= MAX_OPEN_TRADES:
-            return
+    for fast, slow in zip(fast_line, slow_line):
 
-        amount = TRADE_AMOUNT_USD
+        if fast is None or slow is None:
+            continue
 
-        entry_fee = amount * 0.002
+        macd_values.append(fast - slow)
 
-        if paper_balance < amount + entry_fee:
-            return
+    if len(macd_values) < 9:
+        return None
 
-        quantity = amount / price
+    signal_values = ema_series(macd_values, 9)
 
-        paper_balance -= amount + entry_fee
+    macd = macd_values[-1]
 
-        open_positions[symbol] = {
+    signal = signal_values[-1]
 
-            "entry": price,
-            "quantity": quantity,
-            "amount": amount,
-            "entry_fee": entry_fee,
-            "target": price * 1.02,
-            "stop": price * 0.99,
-            "strategy": strategy
-
-        }    
-
-        save_state()
-
-    send_message(
-        f"🟢 PAPER BUY\n\n"
-        f"ارز: {symbol.upper()}\n"
-        f"قیمت ورود: {price:.8f}\n"
-        f"مبلغ: {amount:.2f} USDT\n"
-        f"حد سود: {price * 1.02:.8f}\n"
-        f"حد ضرر: {price * 0.99:.8f}\n\n"
-        "معامله آزمایشی است."
-    )
-
-
-# =========================
-# CLOSE PAPER TRADE
-# =========================
-
-def close_trade(symbol, price, reason):
-
-    global paper_balance
-    global saved_profit
-
-    with lock:
-
-        position = open_positions.get(symbol)
-
-        if not position:
-            return
-
-        amount = position["amount"]
-        quantity = position["quantity"]
-
-        exit_value = quantity * price
-
-        exit_fee = exit_value * 0.002
-
-        pnl = (
-            exit_value
-            - amount
-            - position["entry_fee"]
-            - exit_fee
-        )
-
-        paper_balance += amount + position["entry_fee"] + min(pnl, 0)
-
-        if pnl > 0:
-           saved_profit += pnl
-
-
-        closed_positions.append({
-
-            "symbol": symbol,
-            "pnl": pnl,
-            "reason": reason,
-            "time": datetime.utcnow().isoformat()
-
-        })
-
-        del open_positions[symbol]
-
-        save_state()
-
-    send_message(
-        f"🔴 PAPER SELL\n\n"
-        f"ارز: {symbol.upper()}\n"
-        f"قیمت خروج: {price:.8f}\n"
-        f"نتیجه: {pnl:.4f} USDT\n"
-        f"سود ذخیره‌شده: {saved_profit:.4f} USDT\n"
-        f"سرمایه معاملاتی: {paper_balance:.4f} USDT\n"
-        f"دلیل: {reason}\n\n"
-        "معامله آزمایشی بسته شد."
-    )
-
-
-# =========================
-# ANALYZE MARKET
-# =========================
-
-def analyze(symbol):
-
-    prices = get_prices(symbol)
-
-    if len(prices) < 30:
-        return
-
-    price = prices[-1]
-
-    fast = ema(prices, 9)
-    slow = ema(prices, 21)
-
-    rsi = calculate_rsi(prices)
-
-    if fast is None or slow is None or rsi is None:
-        return
-
-    with lock:
-        position = open_positions.get(symbol)
-
-    if position:
-
-        if price >= position["target"]:
-
-            close_trade(symbol, price, "Take Profit")
-
-        elif price <= position["stop"]:
-
-            close_trade(symbol, price, "Stop Loss")
-
-        return
-
-    if fast > slow and 40 < rsi < 65:
-
-        open_trade(
-            symbol,
-            price,
-            "EMA + RSI"
-        )
-
-
-# =========================
-# TRADING LOOP
-# =========================
-
-def trading_loop():
-
-    print("Smart trading bot started!")
-
-    while True:
-
-        try:
-
-            markets = get_markets()
-
-            for symbol, info in markets:
-
-                analyze(symbol)
-
-                time.sleep(0.25)
-
-        except Exception as e:
-
-            print("Trading error:", e)
-
-        time.sleep(180)
-
-
-# =========================
-# START BACKGROUND THREADS
-# =========================
-
-def start_background():
-
-    global started
-
-    if started:
-        return
-
-    started = True
-
-    threading.Thread(
-        target=telegram_listener,
-        daemon=True
-    ).start()
-
-    threading.Thread(
-        target=trading_loop,
-        daemon=True
-    ).start()
-
-
-start_background()
+    if signal

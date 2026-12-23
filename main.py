@@ -71,8 +71,9 @@ retry = Retry(
 adapter = HTTPAdapter(max_retries=retry, pool_connections=20, pool_maxsize=20)
 market_session.mount("https://", adapter)
 
-# Diagnostic counters are reset and printed once per complete scan.
-diagnostic = Counter()
+# Per-scan counters are reset each scan; lifetime counters remain available to /diagnostic.
+diagnostic = Counter()  # Current scan only
+diagnostic_total = Counter()  # Since this process started
 diagnostic_lock = threading.Lock()
 
 
@@ -326,6 +327,7 @@ def get_market_data(symbol):
     except Exception as e:
         with diagnostic_lock:
             diagnostic["history_error"] += 1
+            diagnostic_total["history_error"] += 1
         print("History error:", symbol, type(e).__name__)
         return [], [], [], []
 
@@ -374,6 +376,8 @@ def calculate_rsi(prices, period=14):
         avg_loss = (avg_loss * (period - 1) + losses[i]) / period
 
     if avg_loss == 0:
+        if avg_gain == 0:
+            return 50.0
         return 100.0
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
@@ -437,6 +441,7 @@ def check_volume(volumes):
 def count_reason(reason):
     with diagnostic_lock:
         diagnostic[reason] += 1
+        diagnostic_total[reason] += 1
 
 
 # =====================================
@@ -666,7 +671,7 @@ def analyze(symbol, market_info=None):
 
 def diagnostic_report():
     with diagnostic_lock:
-        snapshot = dict(diagnostic)
+        snapshot = dict(diagnostic_total)
 
     labels = [
         ("ema_pass", "عبور از فیلتر EMA"),
@@ -680,6 +685,11 @@ def diagnostic_report():
         ("not_enough_candles", "کندل ناکافی"),
         ("history_error", "خطای دریافت تاریخچه"),
         ("no_current_price", "قیمت فعلی نامعتبر"),
+        ("open_position_no_price", "قیمت نامعتبر برای معامله باز"),
+        ("candle_arrays_mismatch", "ناهماهنگی اطلاعات کندل‌ها"),
+        ("ema_unavailable", "EMA نامعتبر"),
+        ("rsi_unavailable", "RSI نامعتبر"),
+        ("macd_unavailable", "MACD نامعتبر"),
         ("atr_unavailable", "ATR نامعتبر"),
         ("cooldown", "محدودیت خرید مجدد"),
         ("insufficient_balance", "موجودی ناکافی"),
@@ -687,7 +697,7 @@ def diagnostic_report():
     ]
 
     report = "🔎 گزارش تشخیصی ربات\n\n"
-    report += "این شمارنده‌ها از آخرین شروع سرویس جمع شده‌اند:\n\n"
+    report += "این شمارنده‌ها از زمان شروع همین اجرای سرویس جمع شده‌اند:\n\n"
 
     for key, title in labels:
         report += f"{title}: {snapshot.get(key, 0)}\n"

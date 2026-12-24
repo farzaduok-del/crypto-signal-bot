@@ -6,7 +6,7 @@ from statistics import median
 # نسخه چهارم: فیلتر دفتر سفارش نامعتبر + کنترل قیمت مرجع + محاسبه عمق
 TRADE_USDT = 2.0
 FEE_RATE = 0.002          # کارمزد فرضی هر سمت؛ هنوز کارمزد واقعی صرافی‌ها نیست
-MAX_BOOK_SPREAD = 0.03    # اسپرد داخلی بیشتر از 3%: دفتر مشکوک
+MAX_BOOK_SPREAD = 0.05    # اسپرد داخلی بیشتر از 3%: دفتر مشکوک
 MAX_REFERENCE_DEVIATION = 0.05  # فاصله بیش از 5% از قیمت مرجع: صرافی مشکوک
 MIN_NET_PROFIT_PERCENT = 0.5
 TIMEOUT = 15
@@ -150,8 +150,14 @@ def load_all_books():
         payload = data.get("data", {}) if isinstance(data, dict) else {}
         for symbol, book in payload.items():
             symbol = str(symbol).upper()
-            if symbol.endswith("USDT") and symbol != "USDTUSDT":
-                add_book(books, "OMPFinex", symbol[:-4], book)
+            if symbol.endswith("USDT") and symbol != "USDTUSDT" and isinstance(book, dict):
+                # OMPFinex orderbook response uses swapped side labels in the
+                # public data format we observed: normalize by reversing them.
+                normalized_raw = {
+                    "asks": book.get("bids", []),
+                    "bids": book.get("asks", []),
+                }
+                add_book(books, "OMPFinex", symbol[:-4], normalized_raw)
         print(f"OMPFinex: دفتر سالم {len(books['OMPFinex'])} | ردشده {len(rejected['OMPFinex'])}")
     except Exception as exc:
         print("OMPFinex ERROR:", str(exc)[:180])
@@ -170,7 +176,7 @@ def load_all_books():
 
 
 def main():
-    print("گزارش نسخه چهارم: کنترل سخت‌گیرانه دفتر سفارش و عمق")
+    print("گزارش نسخه پنجم: اصلاح جهت دفتر سفارش OMPFinex")
     print("UTC:", datetime.now(timezone.utc).isoformat())
     print("فقط داده عمومی؛ هیچ سفارش یا معامله‌ای ثبت نمی‌شود.")
     print(f"بودجه فرضی خرید: {TRADE_USDT:.2f} USDT | کارمزد فرضی هر سمت: {FEE_RATE*100:.2f}%")

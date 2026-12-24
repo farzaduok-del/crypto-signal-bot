@@ -1,161 +1,275 @@
 import time
 import requests
 from datetime import datetime, timezone
+from statistics import median
 
+# نسخه چهارم: فیلتر دفتر سفارش نامعتبر + کنترل قیمت مرجع + محاسبه عمق
 TRADE_USDT = 2.0
-FEE = 0.002          # فرضی؛ بعداً با کارمزد واقعی جایگزین شود
-MAX_PRICE_DEVIATION = 0.10  # اختلاف بیش از 10% بین قیمت‌های مرجع = مشکوک
+FEE_RATE = 0.002          # کارمزد فرضی هر سمت؛ هنوز کارمزد واقعی صرافی‌ها نیست
+MAX_BOOK_SPREAD = 0.03    # اسپرد داخلی بیشتر از 3%: دفتر مشکوک
+MAX_REFERENCE_DEVIATION = 0.05  # فاصله بیش از 5% از قیمت مرجع: صرافی مشکوک
+MIN_NET_PROFIT_PERCENT = 0.5
 TIMEOUT = 15
-S = requests.Session()
-S.headers.update({"User-Agent": "Mozilla/5.0"})
+REQUEST_DELAY = 0.12
 
-def get(url):
-    r = S.get(url, timeout=TIMEOUT)
-    r.raise_for_status()
-    return r.json()
+SESSION = requests.Session()
+SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; PublicMarketProbe/4.0)"})
+
+
+def get_json(url):
+    response = SESSION.get(url, timeout=TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
 
 def parse_levels(book, side):
     raw = book.get(side, []) if isinstance(book, dict) else []
-    result = []
+    levels = []
     for item in raw:
         try:
             if isinstance(item, dict):
-                price, amount = float(item["price"]), float(item["amount"])
+                price = float(item.get("price"))
+                amount = float(item.get("amount", item.get("quantity", item.get("volume"))))
             else:
                 price, amount = float(item[0]), float(item[1])
             if price > 0 and amount > 0:
-                result.append((price, amount))
+                levels.append((price, amount))
         except (ValueError, TypeError, KeyError, IndexError):
             continue
-    return result
+    return levels
 
-def get_top(book):
+
+def normalize_book(book):
     asks = parse_levels(book, "asks")
     bids = parse_levels(book, "bids")
-    if not asks or not bids:
-        return None
-    # ترتیب APIها یکسان فرض نمی‌شود؛ مرتب‌سازی صریح
     asks.sort(key=lambda x: x[0])
     bids.sort(key=lambda x: x[0], reverse=True)
-    return {"ask": asks[0], "bid": bids[0]}
+    if not asks or not bids:
+        return None, "سطح خرید یا فروش خالی"
+    best_ask, best_bid = asks[0][0], bids[0][0]
+    if best_bid >= best_ask:
+        return None, "دفتر متقاطع/نامعتبر (bid >= ask)"
+    mid = (best_ask + best_bid) / 2
+    spread = (best_ask - best_bid) / mid
+    if spread > MAX_BOOK_SPREAD:
+        return None, f"اسپرد داخلی زیاد ({spread*100:.2f}%)"
+    return {
+        "asks": asks,
+        "bids": bids,
+        "ask": best_ask,
+        "bid": best_bid,
+        "mid": mid,
+        "spread": spread,
+    }, None
+
+
+def add_book(books, exchange, coin, raw_book):
+    normalized, reason = normalize_book(raw_book)
+    if normalized:
+        books[exchange][coin] = normalized
+        return True
+    rejected[exchange].append((coin, reason))
+    return False
+
+
+def buy_from_asks(asks, budget):
+    """خرید تا سقف بودجه، با عبور از چند سطح دفتر سفارش."""
+    remaining = budget
+    qty = 0.0
+    spent = 0.0
+    for price, available in asks:
+        take = min(available, remaining / price)
+        if take <= 0:
+            continue
+        qty += take
+        cost = take * price
+        spent += cost
+        remaining -= cost
+        if remaining <= 1e-10:
+            break
+    return qty, spent
+
+
+def sell_into_bids(bids, quantity):
+    """فروش همان مقدار روی چند سطح دفتر سفارش."""
+    remaining = quantity
+    received = 0.0
+    sold = 0.0
+    for price, available in bids:
+        take = min(available, remaining)
+        if take <= 0:
+            continue
+        received += take * price
+        sold += take
+        remaining -= take
+        if remaining <= 1e-10:
+            break
+    return sold, received
+
+
+def load_all_books():
+    global rejected
+    books = {"Nobitex": {}, "Bitpin": {}, "OMPFinex": {}}
+    rejected = {name: [] for name in books}
+
+    # Nobitex
+    try:
+        data = get_json("https://apiv2.nobitex.ir/v3/orderbook/all")
+        for symbol, book in data.items():
+            symbol = str(symbol).upper()
+            if symbol.endswith("USDT") and symbol != "USDTUSDT":
+                add_book(books, "Nobitex", symbol[:-4], book)
+        print(f"Nobitex: دفتر سالم {len(books['Nobitex'])} | ردشده {len(rejected['Nobitex'])}")
+    except Exception as exc:
+        print("Nobitex ERROR:", str(exc)[:180])
+
+    # Bitpin
+    try:
+        markets = get_json("https://api.bitpin.org/api/v1/mkt/markets/")
+        candidates = [
+            (str(item.get("base", "")).upper(), str(item.get("symbol", "")))
+            for item in markets if isinstance(item, dict)
+            and str(item.get("quote", "")).upper() == "USDT"
+            and item.get("tradable") is True
+            and item.get("suspended") is False
+        ]
+        for coin, symbol in candidates:
+            try:
+                raw = get_json("https://api.bitpin.org/api/v1/mth/orderbook/" + symbol + "/")
+                add_book(books, "Bitpin", coin, raw)
+            except Exception:
+                rejected["Bitpin"].append((coin, "خطا در دریافت دفتر"))
+            time.sleep(REQUEST_DELAY)
+        print(f"Bitpin: بازار بررسی‌شده {len(candidates)} | دفتر سالم {len(books['Bitpin'])} | ردشده {len(rejected['Bitpin'])}")
+    except Exception as exc:
+        print("Bitpin ERROR:", str(exc)[:180])
+
+    # OMPFinex
+    try:
+        data = get_json("https://api.ompfinex.com/v1/orderbook")
+        payload = data.get("data", {}) if isinstance(data, dict) else {}
+        for symbol, book in payload.items():
+            symbol = str(symbol).upper()
+            if symbol.endswith("USDT") and symbol != "USDTUSDT":
+                add_book(books, "OMPFinex", symbol[:-4], book)
+        print(f"OMPFinex: دفتر سالم {len(books['OMPFinex'])} | ردشده {len(rejected['OMPFinex'])}")
+    except Exception as exc:
+        print("OMPFinex ERROR:", str(exc)[:180])
+
+    # Ramzinex: فقط تست دسترسی؛ بدون دور زدن محدودیت
+    try:
+        get_json("https://publicapi.ramzinex.com/exchange/api/v1.0/exchange/pairs")
+        print("Ramzinex: endpoint پاسخ داد؛ هنوز تا اعتبارسنجی قالب وارد محاسبه نمی‌شود.")
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "نامشخص"
+        print(f"Ramzinex: HTTP {status}; از مقایسه کنار گذاشته شد.")
+    except Exception as exc:
+        print("Ramzinex ERROR:", str(exc)[:150])
+
+    return books
+
 
 def main():
-    print("گزارش نسخه سوم: اعتبارسنجی قیمت و عمق سفارش")
+    print("گزارش نسخه چهارم: کنترل سخت‌گیرانه دفتر سفارش و عمق")
     print("UTC:", datetime.now(timezone.utc).isoformat())
-    print("فقط داده عمومی؛ هیچ سفارشی ثبت نمی‌شود.")
-    print(f"اندازه فرضی معامله: {TRADE_USDT:.2f} USDT | کارمزد فرضی هر سمت: {FEE*100:.2f}%")
-    print("قیمت‌هایی با اختلاف بیش از 10% بین صرافی‌ها فرصت آربیتراژ محسوب نمی‌شوند.")
+    print("فقط داده عمومی؛ هیچ سفارش یا معامله‌ای ثبت نمی‌شود.")
+    print(f"بودجه فرضی خرید: {TRADE_USDT:.2f} USDT | کارمزد فرضی هر سمت: {FEE_RATE*100:.2f}%")
+    print(f"حداکثر اسپرد داخلی: {MAX_BOOK_SPREAD*100:.1f}% | حداکثر انحراف از مرجع: {MAX_REFERENCE_DEVIATION*100:.1f}%")
     print()
 
-    books = {"Nobitex": {}, "Bitpin": {}, "OMPFinex": {}}
-
-    try:
-        data = get("https://apiv2.nobitex.ir/v3/orderbook/all")
-        for symbol, book in data.items():
-            if symbol != "status" and symbol.endswith("USDT") and symbol != "USDTUSDT":
-                top = get_top(book)
-                if top:
-                    books["Nobitex"][symbol[:-4].upper()] = top
-        print("Nobitex دفترهای معتبر:", len(books["Nobitex"]))
-    except Exception as e:
-        print("Nobitex ERROR:", str(e)[:200])
-
-    try:
-        markets = get("https://api.bitpin.org/api/v1/mkt/markets/")
-        candidates = [
-            (str(x.get("base", "")).upper(), str(x.get("symbol", "")))
-            for x in markets if isinstance(x, dict)
-            and str(x.get("quote", "")).upper() == "USDT"
-            and x.get("tradable") is True and x.get("suspended") is False
-        ]
-        for base, symbol in candidates:
-            try:
-                book = get("https://api.bitpin.org/api/v1/mth/orderbook/" + symbol + "/")
-                top = get_top(book)
-                if top:
-                    books["Bitpin"][base] = top
-            except Exception:
-                pass
-            time.sleep(0.15)
-        print("Bitpin دفترهای معتبر:", len(books["Bitpin"]))
-    except Exception as e:
-        print("Bitpin ERROR:", str(e)[:200])
-
-    try:
-        data = get("https://api.ompfinex.com/v1/orderbook")
-        for symbol, book in data.get("data", {}).items():
-            symbol = symbol.upper()
-            if symbol.endswith("USDT") and symbol != "USDTUSDT":
-                top = get_top(book)
-                if top:
-                    books["OMPFinex"][symbol[:-4]] = top
-        print("OMPFinex دفترهای معتبر:", len(books["OMPFinex"]))
-    except Exception as e:
-        print("OMPFinex ERROR:", str(e)[:200])
-
-    try:
-        get("https://publicapi.ramzinex.com/exchange/api/v1.0/exchange/pairs")
-        print("Ramzinex: endpoint پاسخ داد؛ قالب داده نیازمند بررسی است.")
-    except requests.HTTPError as e:
-        status = e.response.status_code if e.response is not None else "نامشخص"
-        print(f"Ramzinex: HTTP {status}; فعلاً در مقایسه وارد نمی‌شود.")
-    except Exception as e:
-        print("Ramzinex ERROR:", str(e)[:150])
-
-    common = set.intersection(*(set(x) for x in books.values()))
+    books = load_all_books()
+    exchanges = list(books)
+    common = set.intersection(*(set(books[name]) for name in exchanges)) if exchanges else set()
     print()
-    print("بازارهای مشترک دارای دفتر سفارش در هر سه صرافی:", len(common))
-    print("نمادهای نمونه:", ", ".join(sorted(common)[:50]))
+    print("بازارهای مشترک خام در هر سه صرافی:", len(common))
 
-    valid = []
-    suspicious = []
+    # برای هر نماد، قیمت مرجع از میانه قیمت‌های میانی ساخته می‌شود.
+    # هر صرافی که بیش از 5% با مرجع فاصله داشته باشد، از همان نماد حذف می‌شود.
+    trusted = {}
+    rejected_symbols = []
     for coin in sorted(common):
-        rows = []
-        for ex, markets in books.items():
-            ask, bid = markets[coin]["ask"][0], markets[coin]["bid"][0]
-            mid = (ask + bid) / 2
-            rows.append((ex, ask, markets[coin]["ask"][1], bid, markets[coin]["bid"][1], mid))
-        mids = [x[5] for x in rows]
-        deviation = max(mids) / min(mids) - 1 if min(mids) > 0 else 999
-        if deviation > MAX_PRICE_DEVIATION:
-            suspicious.append((coin, deviation, rows))
-            continue
-        valid.append((coin, rows))
+        mids = [books[ex][coin]["mid"] for ex in exchanges]
+        reference = median(mids)
+        accepted = {}
+        bad = []
+        for ex in exchanges:
+            item = books[ex][coin]
+            deviation = abs(item["mid"] / reference - 1)
+            if deviation <= MAX_REFERENCE_DEVIATION:
+                accepted[ex] = item
+            else:
+                bad.append((ex, deviation, item))
+        if len(accepted) >= 2:
+            trusted[coin] = accepted
+        if bad:
+            rejected_symbols.append((coin, reference, bad))
+
+    print("نمادهای دارای دست‌کم دو دفتر هم‌قیمت و سالم:", len(trusted))
+    print("نمادهایی که دست‌کم یک صرافی‌شان از قیمت مرجع حذف شد:", len(rejected_symbols))
+    print()
+
+    print("نمونه دفترهای ردشده به علت bid/ask یا اسپرد نامعتبر:")
+    for ex in exchanges:
+        examples = rejected[ex][:8]
+        if examples:
+            print(ex + ": " + " | ".join(f"{coin} ({reason})" for coin, reason in examples))
+        else:
+            print(ex + ": موردی ثبت نشد.")
 
     print()
-    print("بازارهای مشکوک به اختلاف واحد/نماد/داده:", len(suspicious))
-    for coin, dev, rows in suspicious[:20]:
-        vals = " | ".join(f"{ex}: ask {ask:g}, bid {bid:g}" for ex, ask, aq, bid, bq, mid in rows)
-        print(f"{coin}: اختلاف قیمت مرجع {dev*100:.1f}% | {vals}")
+    print("نمونه نمادهای دارای اختلاف قیمت مرجع:")
+    for coin, reference, bad in rejected_symbols[:15]:
+        details = " | ".join(
+            f"{ex}: mid {item['mid']:g}, deviation {dev*100:.1f}%"
+            for ex, dev, item in bad
+        )
+        print(f"{coin}: مرجع {reference:g} | {details}")
 
-    opps = []
-    for coin, rows in valid:
-        for buy_ex, buy_ask, buy_qty, _, _, _ in rows:
-            for sell_ex, _, _, sell_bid, sell_qty, _ in rows:
-                if buy_ex == sell_ex:
+    opportunities = []
+    for coin, venues in trusted.items():
+        names = list(venues)
+        for buy_ex in names:
+            buy_book = venues[buy_ex]
+            quantity, spent = buy_from_asks(buy_book["asks"], TRADE_USDT)
+            if quantity <= 0 or spent <= 0:
+                continue
+            # برای فروش، دفتر هر صرافی دیگر بررسی می‌شود.
+            for sell_ex in names:
+                if sell_ex == buy_ex:
                     continue
-                # خرید با بودجه 2 USDT و محدودیت مقدار سطح اول خرید و فروش
-                qty = min(TRADE_USDT / buy_ask, buy_qty, sell_qty)
-                spend = qty * buy_ask
-                receive = qty * sell_bid
-                if spend <= 0:
-                    continue
-                net = receive * (1 - FEE) - spend * (1 + FEE)
-                pct = net / spend * 100
-                opps.append((pct, coin, buy_ex, sell_ex, spend, qty, buy_ask, sell_bid, net))
+                sell_book = venues[sell_ex]
+                sold, received = sell_into_bids(sell_book["bids"], quantity)
+                if sold + 1e-10 < quantity:
+                    continue  # عمق فروش برای کل مقدار کافی نیست
+                net = received * (1 - FEE_RATE) - spent * (1 + FEE_RATE)
+                net_pct = net / spent * 100
+                opportunities.append(
+                    (net_pct, coin, buy_ex, sell_ex, spent, quantity,
+                     received, buy_book["ask"], sell_book["bid"], net)
+                )
 
-    opps.sort(reverse=True)
+    opportunities.sort(reverse=True)
+    filtered = [x for x in opportunities if x[0] >= MIN_NET_PROFIT_PERCENT]
     print()
-    print("فرصت‌های اولیه پس از فیلتر اختلاف قیمت (حداکثر 15 مورد):")
-    if not opps:
-        print("موردی برای نمایش وجود ندارد.")
-    for pct, coin, bx, sx, spend, qty, ask, bid, net in opps[:15]:
-        print(f"{coin}: خرید {bx} @ {ask:g} / فروش {sx} @ {bid:g} | مبلغ قابل اجرا {spend:.4f} USDT | سود خالص تخمینی {net:+.5f} USDT ({pct:+.3f}%)")
+    print(f"فرصت‌های عبورکرده از فیلتر سود خالص {MIN_NET_PROFIT_PERCENT:.2f}%: {len(filtered)}")
+    if not filtered:
+        print("هیچ فرصتی با فیلترهای فعلی تأیید نشد.")
+    for pct, coin, bx, sx, spent, qty, received, ask, bid, net in filtered[:15]:
+        print(
+            f"{coin}: خرید {bx} / فروش {sx} | "
+            f"میانگین قیمت خرید {spent/qty:.8g} | "
+            f"میانگین قیمت فروش {received/qty:.8g} | "
+            f"مقدار {qty:.8g} | هزینه {spent:.4f} USDT | "
+            f"دریافتی {received:.4f} USDT | سود خالص تخمینی {net:+.5f} USDT ({pct:+.3f}%)"
+        )
 
     print()
-    print("توجه: این گزارش هنوز اجرای واقعی را شبیه‌سازی کامل نمی‌کند؛ فقط سطح اول دفتر سفارش را می‌سنجد.")
-    print("پیش از هر نتیجه‌گیری باید کارمزد واقعی، حداقل سفارش، موجودی جداگانه در هر صرافی، زمان به‌روزرسانی دفتر و امکان انتقال دارایی بررسی شود.")
-    print("هیچ سفارش واقعی ثبت نشده است.")
+    print("توضیح مهم:")
+    print("- محاسبه خرید و فروش، چند سطح دفتر سفارش را تا سقف 2 USDT پیمایش می‌کند.")
+    print("- این هنوز تأیید معامله‌پذیری نیست: کارمزد واقعی، حداقل سفارش، دقت مقدار، زمان داده و موجودی جداگانه باید بررسی شوند.")
+    print("- فروش در صرافی مقصد فقط در صورت وجود موجودی همان کوین در آن صرافی ممکن است؛ این اسکریپت موجودی را فرض نمی‌کند.")
+    print("- اگر قیمت‌ها یا دفترها مشکوک باشند، فرصت حذف می‌شود؛ هیچ سفارش واقعی ثبت نمی‌شود.")
+
 
 if __name__ == "__main__":
     main()

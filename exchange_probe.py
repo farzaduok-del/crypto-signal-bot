@@ -253,9 +253,8 @@ def sell_into_bids(bids, quantity):
 def load_all_books():
 
     books = {
-        "Nobitex": {},
-        "Bitpin": {},
-        "OMPFinex": {}
+    "Nobitex": {},
+    "Bitpin": {}
     }
 
     rejected = {
@@ -366,60 +365,6 @@ def load_all_books():
 
         print(
             "Bitpin ERROR:",
-            str(exc)[:180]
-        )
-
-    # ---------------------------------
-    # OMPFINEX
-    # ---------------------------------
-
-    try:
-
-        data = get_json(
-            "https://api.ompfinex.com/v1/orderbook"
-        )
-
-        payload = (
-            data.get("data", {})
-            if isinstance(data, dict)
-            else {}
-        )
-
-        for symbol, book in payload.items():
-
-            symbol = str(symbol).upper()
-
-            if (
-                symbol.endswith("USDT")
-                and symbol != "USDTUSDT"
-                and isinstance(book, dict)
-            ):
-
-                normalized_raw = {
-
-                    "asks": book.get("bids", []),
-
-                    "bids": book.get("asks", [])
-
-                }
-
-                add_book(
-                    books,
-                    rejected,
-                    "OMPFinex",
-                    symbol[:-4],
-                    normalized_raw
-                )
-
-        print(
-            f"OMPFinex: دفتر سالم {len(books['OMPFinex'])} "
-            f"| ردشده {len(rejected['OMPFinex'])}"
-        )
-
-    except Exception as exc:
-
-        print(
-            "OMPFinex ERROR:",
             str(exc)[:180]
         )
 

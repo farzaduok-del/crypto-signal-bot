@@ -4,14 +4,41 @@ from datetime import datetime, timezone
 from statistics import median
 
 # نسخه چهارم: فیلتر دفتر سفارش نامعتبر + کنترل قیمت مرجع + محاسبه عمق
+# =====================================
+# VERSION 6 - ARBITRAGE ANALYZER
+# =====================================
+
 TRADE_USDT = 2.0
-FEE_RATE = 0.002          # کارمزد فرضی هر سمت؛ هنوز کارمزد واقعی صرافی‌ها نیست
-MAX_BOOK_SPREAD = 0.05    # اسپرد داخلی بیشتر از 3%: دفتر مشکوک
-MAX_REFERENCE_DEVIATION = 0.05  # فاصله بیش از 5% از قیمت مرجع: صرافی مشکوک
+
+FEE_RATE = 0.002
+
+MAX_BOOK_SPREAD = 0.05
+
+MAX_REFERENCE_DEVIATION = 0.05
+
 MIN_NET_PROFIT_PERCENT = 0.5
+
 TIMEOUT = 15
+
 REQUEST_DELAY = 0.12
 
+# حذف بیت‌کوین از آربیتراژ
+EXCLUDED_COINS = {
+    "BTC"
+}
+
+# حداقل عمق موردنیاز
+MIN_DEPTH_FILL_RATIO = 0.999
+
+# کنترل اعتبار قیمت
+MAX_SLIPPAGE_PERCENT = 2.0
+
+# فقط داده عمومی
+PAPER_MODE = True
+
+# هزینه انتقال:
+# تا زمان دریافت اطلاعات معتبر شبکه،
+# فرصت‌ها با برچسب هزینه انتقال نامشخص گزارش می‌شوند.
 SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": "Mozilla/5.0 (compatible; PublicMarketProbe/4.0)"})
 
@@ -73,21 +100,30 @@ def add_book(books, exchange, coin, raw_book):
 
 
 def buy_from_asks(asks, budget):
-    """خرید تا سقف بودجه، با عبور از چند سطح دفتر سفارش."""
+
     remaining = budget
     qty = 0.0
     spent = 0.0
+
     for price, available in asks:
+
         take = min(available, remaining / price)
+
         if take <= 0:
             continue
-        qty += take
+
         cost = take * price
+
+        qty += take
         spent += cost
         remaining -= cost
+
         if remaining <= 1e-10:
             break
-    return qty, spent
+
+    fill_ratio = spent / budget if budget > 0 else 0
+
+    return qty, spent, fill_ratio
 
 
 def sell_into_bids(bids, quantity):
@@ -233,6 +269,9 @@ def main():
 
     opportunities = []
     for coin, venues in trusted.items():
+
+    if coin in EXCLUDED_COINS:
+        continue
         names = list(venues)
         for buy_ex in names:
             buy_book = venues[buy_ex]

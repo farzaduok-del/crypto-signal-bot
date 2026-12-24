@@ -18,9 +18,9 @@ app = Flask(__name__)
 # =====================================
 
 PAPER_TRADING = True
-INITIAL_BALANCE = 20.0
-TRADE_AMOUNT_USD = 2.0
-MAX_OPEN_TRADES = 5
+INITIAL_BALANCE = 50.0
+TRADE_AMOUNT_USD = 10.0
+MAX_OPEN_TRADES = 4
 
 ENTRY_FEE_RATE = 0.002
 EXIT_FEE_RATE = 0.002
@@ -71,6 +71,8 @@ open_positions = {}
 closed_positions = []
 cooldowns = {}
 
+capital_migration_v1 = False
+
 lock = threading.RLock()
 start_lock = threading.Lock()
 started = False
@@ -113,23 +115,31 @@ def save_state():
             "saved_profit": saved_profit,
             "open_positions": open_positions,
             "closed_positions": closed_positions,
-            "cooldowns": cooldowns
+            "cooldowns": cooldowns,
+            "capital_migration_v1": capital_migration_v1
         }
+
         temp_file = DATA_FILE + ".tmp"
+
         try:
             with open(temp_file, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
+
             os.replace(temp_file, DATA_FILE)
+
         except Exception as e:
-            print("Save error:", e)
+            print("Save error:", type(e).__name__)
 
 
 def load_state():
     global paper_balance, saved_profit
     global open_positions, closed_positions, cooldowns
+    global capital_migration_v1
 
     if not os.path.exists(DATA_FILE):
-        print("No saved state file; starting with paper balance 20 USDT.")
+        capital_migration_v1 = True
+        save_state()
+        print("No saved state; starting with 50 USDT paper balance.")
         return
 
     try:
@@ -141,18 +151,23 @@ def load_state():
         open_positions = data.get("open_positions", {})
         closed_positions = data.get("closed_positions", [])
         cooldowns = data.get("cooldowns", {})
+        capital_migration_v1 = bool(data.get("capital_migration_v1", False))
+
+        if not capital_migration_v1:
+            paper_balance += 30.0
+            capital_migration_v1 = True
+            save_state()
+            print("One-time paper balance migration: +30 USDT.")
+
         print(
             "Previous state loaded:",
             "balance=", round(paper_balance, 4),
             "open=", len(open_positions),
             "closed=", len(closed_positions)
         )
+
     except Exception as e:
-        print("Load state error:", e)
-
-
-load_state()
-
+        print("Load state error:", type(e).__name__)
 
 # =====================================
 # FLASK
@@ -207,9 +222,9 @@ def handle_message(message):
         send_message(
             "🤖 ربات هوشمند نوبیتکس فعال است.\n\n"
             "حالت: آزمایشی\n"
-            "سرمایه اولیه: 20 USDT\n"
-            "مبلغ هر معامله: 2 USDT\n"
-            "حداکثر معاملات باز: 5\n\n"
+            "سرمایه حساب آزمایشی: 50 USDT\n"
+            "مبلغ هر معامله جدید: 10 USDT\n"
+            "حداکثر معاملات باز جدید: 4\n\n"
             "استراتژی: EMA + RSI + MACD + Volume\n"
             "حد سود و ضرر: ATR\n"
             "فاصله خرید مجدد: 6 ساعت\n\n"
@@ -235,7 +250,9 @@ def handle_message(message):
             "/arb - آخرین گزارش آربیتراژ\n"
             "/help - راهنما\n\n"
             "حالت معاملات: آزمایشی\n"
-            "مبلغ هر معامله: 2 USDT"
+            "سرمایه حساب آزمایشی: 50 USDT\n"
+            "مبلغ هر معامله جدید: 10 USDT\n"
+            "حداکثر معاملات باز جدید: 4"
         )
 
 

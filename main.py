@@ -169,6 +169,8 @@ def load_state():
     except Exception as e:
         print("Load state error:", type(e).__name__)
 
+load_state()
+
 # =====================================
 # FLASK
 # =====================================

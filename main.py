@@ -51,12 +51,13 @@ ARB_MAX_REFERENCE_DEVIATION = 0.05
 ARB_MAX_CROSS_VENUE_AGE_SECONDS = 45
 ARB_REQUEST_TIMEOUT = 12
 ARB_REQUEST_DELAY = 0.10
-# Focus on liquid/recognizable markets to avoid the 3-minute full Bitpin sweep.
+# Arbitrage allowlist: prioritize assets with native networks that are often
+# cheaper to transfer. This is NOT a guarantee of low fees or availability:
+# verify the identical network, withdrawal fee, minimum withdrawal and deposit
+# status on both exchanges before treating any opportunity as executable.
+# Exclusions apply ONLY to arbitrage scanning; Nobitex paper-trading logic stays unchanged.
 ARB_COINS = {
-    "BTC", "ETH", "BNB", "XRP", "SOL", "ADA", "DOGE", "LTC",
-    "DOT", "LINK", "TRX", "AVAX", "BCH", "UNI", "NEAR", "HYPE",
-    "ETC", "ATOM", "APT", "SUI", "OP", "ARB", "AAVE", "FIL",
-    "MATIC", "POL", "XLM", "TON", "SHIB", "PEPE", "WLD"
+    "XRP", "XLM", "LTC", "BCH", "BNB", "SOL", "TRX", "AVAX", "ADA"
 }
 
 STABLECOINS = {

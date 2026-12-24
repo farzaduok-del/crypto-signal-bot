@@ -212,7 +212,7 @@ def load_all_books():
 
 
 def main():
-    print("گزارش نسخه پنجم: اصلاح جهت دفتر سفارش OMPFinex")
+    print("گزارش نسخه ششم: تحلیل پیشرفته آربیتراژ")
     print("UTC:", datetime.now(timezone.utc).isoformat())
     print("فقط داده عمومی؛ هیچ سفارش یا معامله‌ای ثبت نمی‌شود.")
     print(f"بودجه فرضی خرید: {TRADE_USDT:.2f} USDT | کارمزد فرضی هر سمت: {FEE_RATE*100:.2f}%")
@@ -267,50 +267,117 @@ def main():
         )
         print(f"{coin}: مرجع {reference:g} | {details}")
 
-    opportunities = []
+        opportunities = []
+
     for coin, venues in trusted.items():
 
-    if coin in EXCLUDED_COINS:
-        continue
+        if coin in EXCLUDED_COINS:
+            continue
+
         names = list(venues)
+
         for buy_ex in names:
+
             buy_book = venues[buy_ex]
-            quantity, spent = buy_from_asks(buy_book["asks"], TRADE_USDT)
+
+            buy_budget = TRADE_USDT / (1 + FEE_RATE)
+
+            quantity, spent, fill_ratio = buy_from_asks(
+                buy_book["asks"],
+                buy_budget
+            )
+
             if quantity <= 0 or spent <= 0:
                 continue
-            # برای فروش، دفتر هر صرافی دیگر بررسی می‌شود.
+
+            if fill_ratio < MIN_DEPTH_FILL_RATIO:
+                continue
+
+            buy_slippage = (
+                (spent / quantity / buy_book["ask"]) - 1
+            ) * 100
+
+            if buy_slippage > MAX_SLIPPAGE_PERCENT:
+                continue
+
             for sell_ex in names:
+
                 if sell_ex == buy_ex:
                     continue
+
                 sell_book = venues[sell_ex]
-                sold, received = sell_into_bids(sell_book["bids"], quantity)
-                if sold + 1e-10 < quantity:
-                    continue  # عمق فروش برای کل مقدار کافی نیست
-                net = received * (1 - FEE_RATE) - spent * (1 + FEE_RATE)
-                net_pct = net / spent * 100
-                opportunities.append(
-                    (net_pct, coin, buy_ex, sell_ex, spent, quantity,
-                     received, buy_book["ask"], sell_book["bid"], net)
+
+                sold, received = sell_into_bids(
+                    sell_book["bids"],
+                    quantity
                 )
 
-    opportunities.sort(reverse=True)
+                if sold + 1e-10 < quantity:
+                    continue
+
+                average_buy = spent / quantity
+                average_sell = received / sold
+
+                sell_slippage = (
+                    (sell_book["bid"] / average_sell) - 1
+                ) * 100
+
+                if sell_slippage > MAX_SLIPPAGE_PERCENT:
+                    continue
+
+                buy_fee = spent * FEE_RATE
+                sell_fee = received * FEE_RATE
+
+                total_cost = spent + buy_fee
+                total_received = received - sell_fee
+
+                net = total_received - total_cost
+                net_pct = net / total_cost * 100
+
+                opportunities.append(
+                    (
+                        net_pct,
+                        coin,
+                        buy_ex,
+                        sell_ex,
+                        spent,
+                        quantity,
+                        received,
+                        average_buy,
+                        average_sell,
+                        net,
+                        buy_slippage,
+                        sell_slippage
+                    )
+                )
+    opportunities.sort(key=lambda x: x[0], reverse=True)
     filtered = [x for x in opportunities if x[0] >= MIN_NET_PROFIT_PERCENT]
     print()
     print(f"فرصت‌های عبورکرده از فیلتر سود خالص {MIN_NET_PROFIT_PERCENT:.2f}%: {len(filtered)}")
     if not filtered:
         print("هیچ فرصتی با فیلترهای فعلی تأیید نشد.")
-    for pct, coin, bx, sx, spent, qty, received, ask, bid, net in filtered[:15]:
-        print(
-            f"{coin}: خرید {bx} / فروش {sx} | "
-            f"میانگین قیمت خرید {spent/qty:.8g} | "
-            f"میانگین قیمت فروش {received/qty:.8g} | "
-            f"مقدار {qty:.8g} | هزینه {spent:.4f} USDT | "
-            f"دریافتی {received:.4f} USDT | سود خالص تخمینی {net:+.5f} USDT ({pct:+.3f}%)"
-        )
+    for (
+    pct, coin, bx, sx, spent, qty,
+    received, ask, bid, net,
+    buy_slippage, sell_slippage
+) in filtered[:15]:
+
+    print(
+        f"{coin}: خرید {bx} / فروش {sx} | "
+        f"میانگین خرید {ask:.8g} | "
+        f"میانگین فروش {bid:.8g} | "
+        f"مقدار {qty:.8g} | "
+        f"هزینه خرید {spent:.4f} USDT | "
+        f"دریافتی فروش {received:.4f} USDT | "
+        f"سود خالص تخمینی {net:+.5f} USDT "
+        f"({pct:+.3f}%) | "
+        f"لغزش خرید {buy_slippage:.3f}% | "
+        f"لغزش فروش {sell_slippage:.3f}%"
+    )
 
     print()
     print("توضیح مهم:")
-    print("- محاسبه خرید و فروش، چند سطح دفتر سفارش را تا سقف 2 USDT پیمایش می‌کند.")
+    print("- محاسبه خرید و فروش با احتساب کارمزد و لغزش قیمت انجام می‌شود.")
     print("- این هنوز تأیید معامله‌پذیری نیست: کارمزد واقعی، حداقل سفارش، دقت مقدار، زمان داده و موجودی جداگانه باید بررسی شوند.")
     print("- فروش در صرافی مقصد فقط در صورت وجود موجودی همان کوین در آن صرافی ممکن است؛ این اسکریپت موجودی را فرض نمی‌کند.")
     print("- اگر قیمت‌ها یا دفترها مشکوک باشند، فرصت حذف می‌شود؛ هیچ سفارش واقعی ثبت نمی‌شود.")
